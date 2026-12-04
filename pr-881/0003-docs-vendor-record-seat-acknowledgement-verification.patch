@@ -1,0 +1,80 @@
+From 48f16e14d85895fa5de1ce292221d445a2704083 Mon Sep 17 00:00:00 2001
+From: hamidreza1394 <hamidreza1394@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 05:34:44 +0000
+Subject: [PATCH 3/3] docs(vendor): record seat acknowledgement verification
+ state
+
+Replace the awaiting-CI placeholders with the real environment limits and
+the order-of-validation hardening; no test success is claimed without CI.
+---
+ docs/SECURITY.md                              |  1 +
+ ...E-228-vendor-seat-acknowledgement-codes.md | 21 ++++++++++++-------
+ 2 files changed, 14 insertions(+), 8 deletions(-)
+
+diff --git a/docs/SECURITY.md b/docs/SECURITY.md
+index 3168ab26..04a0e1e5 100644
+--- a/docs/SECURITY.md
++++ b/docs/SECURITY.md
+@@ -494,4 +494,5 @@ Tenant مرز CustomerAccount/فضای کاری است و هر Tenant می‌ت
+ 
+ - Vendor فقط چهار کد پایدار تصمیم Seat را در ACK امضاشدهٔ `Rejected` ذخیره می‌کند: `seat_license_not_active`، `seat_company_not_provisioned`، `seat_entitlement_missing` و `seat_capacity_exceeded`.
+ - کدهای گذرا/زیرساختی مانند `seat_lock_unavailable` و `provisioning_seat_enforcement_unavailable` مجاز نیستند؛ اولی باید retry شود و دومی خطای عملیاتی 503 است. متن آزاد، diagnostic، PII و کد ناشناخته همچنان رد می‌شوند.
++- ترتیب اعتبارسنجی: در مسیر ACK، resolve وضعیت نهایی **پیش از** هر تغییر روی entityهای tracked انجام می‌شود. در غیر این صورت پاسخ `400` برای کد غیرمجاز، فیلدهای ACK و `LastSeenAtUtc` را در `DbContext` بدون ذخیره باقی می‌گذارد و `SaveChanges` بعدی در همان scope می‌تواند آن را پایدار کند.
+ - این allow-list به‌تنهایی Seat Enforcement یا Gate Provisioning v5 را فعال نمی‌کند؛ هیچ تغییر Customer، `Server/**`، Schema یا Migration در این تغییر Vendor انجام نمی‌شود.
+diff --git a/docs/handoffs/ISSUE-228-vendor-seat-acknowledgement-codes.md b/docs/handoffs/ISSUE-228-vendor-seat-acknowledgement-codes.md
+index 01b13b47..b4a3c9e4 100644
+--- a/docs/handoffs/ISSUE-228-vendor-seat-acknowledgement-codes.md
++++ b/docs/handoffs/ISSUE-228-vendor-seat-acknowledgement-codes.md
+@@ -3,7 +3,7 @@
+ - **Issue:** https://github.com/hamidreza1394/Accounting/issues/228
+ - **Agent/مسئول:** ChatGPT
+ - **تاریخ:** 2026-12-03
+-- **وضعیت:** پیاده‌سازی ثبت شد؛ CI روی HEAD نهایی در انتظار است (`Not Verified`).
++- **وضعیت:** `Implemented`؛ شاهد CI روی HEAD پیش از بازبینی نهایی ثبت شد. تست محلی .NET در محیط این دور ممکن نبود (SDK و NuGet در دسترس نبود) و هیچ اجرای محلی ادعا نمی‌شود.
+ 
+ ## هدف و معیارهای پذیرش
+ - [x] Vendor چهار کد پایدار رد Seat را فقط در ACK امضاشدهٔ `Rejected` بپذیرد.
+@@ -18,7 +18,9 @@
+ 
+ ## فایل‌های مهم تغییرکرده
+ - `Vendor/Vendor.Host/Authorization/ProvisioningAcknowledgementStateRules.cs` — allow-list چهار کد ثابت جدید.
+-- `tests/Vendor.Host.Tests/ProvisioningAcknowledgementStateRulesTests.cs` — چهار مورد مثبت و دو مورد منفی.
++- `Vendor/Vendor.Host/Authorization/VendorProvisioningEndpoints.cs` — resolve وضعیت پیش از تغییر entity در مسیر ACK (اصلاح fail-closed؛ بدون تغییر قرارداد HTTP).
++- `tests/Vendor.Host.Tests/ProvisioningAcknowledgementStateRulesTests.cs` — چهار مورد مثبت، دو مورد گذرا/عملیاتی و موارد ناشناخته/حساس با اثبات fail-closed.
++- `tests/Vendor.Host.Tests/ProvisioningAcknowledgementSqlServerIntegrationTests.cs` — پوشش HTTP روی SQL Server برای هر دو مسیر پذیرش و رد.
+ - `docs/SECURITY.md`، `docs/PROJECT_STATUS.md`، `docs/WORK_LOG.md`، `docs/INDEX.md` — مرز امنیتی و وضعیت.
+ 
+ ## تصمیم‌های فنی
+@@ -30,14 +32,17 @@
+ ## بررسی و آزمون
+ | فرمان/آزمون | نتیجه واقعی | توضیح |
+ |---|---|---|
+-| تست محلی .NET | اجرا نشده | محیط این اجرا checkout/SDK محلی در اختیار نداشت. |
+-| `ProvisioningAcknowledgementStateRulesTests` | در انتظار CI | چهار کد جدید مجاز و دو کد غیرنهایی نامجاز. |
+-| Vendor CI / .NET CI / Semgrep | در انتظار CI | باید روی SHA نهایی PR بررسی شود. |
+-| `git diff --check` | اجرا نشده | تغییرات از GitHub Contents API ثبت شدند؛ ادعای اجرای محلی نمی‌شود. |
++| تست محلی .NET | اجرا نشده | `dotnet` نصب نیست، پکیج‌های NuGet در این محیط در دسترس نیستند (`registry.nuget.org` مسدود) و `scripts/dev/install-dotnet.sh` هم به `builds.dotnet.microsoft.com` دسترسی ندارد. هیچ Build/Test محلی ادعا نمی‌شود. |
++| `ProvisioningAcknowledgementStateRulesTests` | در انتظار CI | چهار کد پایدار مجاز؛ دو کد گذرا/عملیاتی و کدهای ناشناخته/حساس نامجاز با اثبات fail-closed. |
++| `ProvisioningAcknowledgementSqlServerIntegrationTests` (SQL Server) | در انتظار CI | روی مسیر HTTP واقعی: چهار کد `seat_*` به `Failed` می‌رسند و دو کد گذرا/عملیاتی `400` می‌گیرند و درخواست در `PendingDelivery` می‌ماند. |
++| Vendor CI / .NET CI / Semgrep / CodeQL / Greptile | در انتظار CI | نتیجهٔ معتبر فقط از CI روی SHA نهایی همین PR است؛ گزارش وضعیت در PR ثبت می‌شود. |
++| `git diff --check` | موفق | روی همین HEAD پیش از Push اجرا شد. |
+ 
+ ## امنیت، داده و سازگاری
+ - فقط کدهای ثابت و غیرحساس در FailureCode ذخیره می‌شوند؛ متن آزاد، PII و diagnostics همچنان رد می‌شوند.
+ - `seat_lock_unavailable` باید retry شود و `provisioning_seat_enforcement_unavailable` خطای 503 است؛ هیچ‌کدام ACK نهایی نیستند.
++- **ترتیب اعتبارسنجی (اصلاح ضروری):** در `VendorProvisioningEndpoints` پیش از این تغییر، فیلدهای قابل‌tracking روی `item` و `installation` **قبل از** `TryResolveOutcome` مقداردهی می‌شدند. اگر allow-list کد را رد می‌کرد، endpoint با `400` برمی‌گشت و چون Provider پیش‌فرض EF `AutoDetectChanges` است، `SaveChanges` بعدی در همان scope می‌توانست همان وضعیت ردشده را ذخیره کند و `LastSeenAtUtc` هم بدون پذیرش واقعی ACK ثبت شود. اکنون resolve وضعیت **پیش از** هر تغییر entity انجام می‌شود؛ مسیر `400` هیچ state تغییر‌یافته‌ای باقی نمی‌گذارد.
++- **هم‌ترازی با Customer Consumer:** `CustomerProvisioningApplyService` چهار کد `seat_*` را در ACK امضاشدهٔ `Rejected` تولید می‌کند؛ `seat_lock_unavailable` را به نتیجهٔ قابل‌تکرار `provisioning_apply_busy` تبدیل می‌کند و برای `provisioning_seat_enforcement_unavailable` هیچ ACK امضا نمی‌کند (fail-closed `503`). بنابراین allow-list فقط کدهایی را می‌پذیرد که واقعاً مسیر تولید دارند.
+ - هیچ secret، کلید خصوصی، رمز یا connection string افزوده نشده است.
+ 
+ ## ریسک‌ها و کارهای باقی‌مانده
+@@ -47,5 +52,5 @@
+ 
+ ## شناسه‌های Git
+ - **Branch:** `fix/vendor-seat-acknowledgement-codes`
+-- **Base:** `main@88906551ef98df271a36c3b0ab3305181c4a3bdc`
+-- **Pull Request:** پس از ثبت شاخه ایجاد می‌شود.
++- **Base:** `main@19bd07ab` (آخرین `main` پس از #879/#883؛ همگام‌سازی با merge انجام شد)
++- **Pull Request:** https://github.com/hamidreza1394/Accounting/pull/881
+-- 
+2.39.5
+

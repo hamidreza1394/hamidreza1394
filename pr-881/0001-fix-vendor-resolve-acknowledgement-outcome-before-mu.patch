@@ -1,0 +1,53 @@
+From 70aee23c77c7a6fa5c89686509beda1addbaad99 Mon Sep 17 00:00:00 2001
+From: hamidreza1394 <hamidreza1394@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 05:34:44 +0000
+Subject: [PATCH 1/3] fix(vendor): resolve acknowledgement outcome before
+ mutating tracked entities
+
+TryResolveOutcome ran after item and installation were stamped. On the
+BadRequest path for a refused code those entities stayed staged in the
+DbContext, so a later SaveChanges in the same scope could persist a
+rejection the rule set had refused, and LastSeenAtUtc claimed a liveness
+proof that was never accepted.
+
+Resolve the terminal state first; the refusal path now leaves no changed
+state behind. The HTTP contract (400 provisioning_acknowledgement_payload_invalid)
+is unchanged.
+---
+ .../Authorization/VendorProvisioningEndpoints.cs  | 15 +++++++++------
+ 1 file changed, 9 insertions(+), 6 deletions(-)
+
+diff --git a/Vendor/Vendor.Host/Authorization/VendorProvisioningEndpoints.cs b/Vendor/Vendor.Host/Authorization/VendorProvisioningEndpoints.cs
+index 9f36ba53..d18f6680 100644
+--- a/Vendor/Vendor.Host/Authorization/VendorProvisioningEndpoints.cs
++++ b/Vendor/Vendor.Host/Authorization/VendorProvisioningEndpoints.cs
+@@ -116,17 +116,20 @@ public static class VendorProvisioningEndpoints
+             if (item.Status != "PendingDelivery" || item.DeliveredAtUtc is null)
+                 return Results.Conflict(new { error = "provisioning_request_not_delivered" });
+ 
++            // Resolve the terminal state before touching the tracked entities. Returning BadRequest
++            // here would otherwise leave item and installation staged in the DbContext, so a later
++            // SaveChanges in the same scope could persist a rejection that this rule set refused,
++            // and LastSeenAtUtc would claim a liveness proof that was never accepted.
++            if (!ProvisioningAcknowledgementStateRules.TryResolveOutcome(
++                    acknowledgement!.Result, acknowledgement.ErrorCode, out var targetStatus, out var failureCode))
++                return Results.BadRequest(new { error = "provisioning_acknowledgement_payload_invalid" });
++
+             var now = timeProvider.GetUtcNow().ToUniversalTime();
+             item.AcknowledgementSha256 = acknowledgementDigest;
+             item.AcknowledgementKeyId = envelope.KeyId;
+-            item.AcknowledgementResult = acknowledgement!.Result;
++            item.AcknowledgementResult = acknowledgement.Result;
+             item.AcknowledgedAtUtc = now;
+             item.UpdatedAtUtc = now;
+-
+-            if (!ProvisioningAcknowledgementStateRules.TryResolveOutcome(
+-                    acknowledgement.Result, acknowledgement.ErrorCode, out var targetStatus, out var failureCode))
+-                return Results.BadRequest(new { error = "provisioning_acknowledgement_payload_invalid" });
+-
+             item.Status = targetStatus;
+             item.ConfirmedAtUtc = targetStatus == "Confirmed" ? now : null;
+             item.FailureCode = failureCode;
+-- 
+2.39.5
+
