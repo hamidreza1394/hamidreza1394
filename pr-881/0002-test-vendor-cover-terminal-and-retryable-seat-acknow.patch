@@ -1,0 +1,169 @@
+From 85fd102b2dfd25b959ccc3919d6080f6071fcbbd Mon Sep 17 00:00:00 2001
+From: hamidreza1394 <hamidreza1394@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 05:34:44 +0000
+Subject: [PATCH 2/3] test(vendor): cover terminal and retryable seat
+ acknowledgement codes
+
+- Add the four D-132 seat decisions to the SQL Server acknowledgement
+  integration test so the real HTTP path proves Failed + FailureCode.
+- Add a negative case for seat_lock_unavailable and
+  provisioning_seat_enforcement_unavailable: 400, request stays
+  PendingDelivery, no acknowledgement, failure code, audit row or
+  LastSeenAtUtc stamp.
+- Split the transient codes into their own unit theory and assert the
+  fail-closed outputs (empty status, null failure code).
+---
+ ...cknowledgementSqlServerIntegrationTests.cs | 83 ++++++++++++++++++-
+ ...visioningAcknowledgementStateRulesTests.cs | 22 ++++-
+ 2 files changed, 99 insertions(+), 6 deletions(-)
+
+diff --git a/tests/Vendor.Host.Tests/ProvisioningAcknowledgementSqlServerIntegrationTests.cs b/tests/Vendor.Host.Tests/ProvisioningAcknowledgementSqlServerIntegrationTests.cs
+index 7159baee..0bbc4387 100644
+--- a/tests/Vendor.Host.Tests/ProvisioningAcknowledgementSqlServerIntegrationTests.cs
++++ b/tests/Vendor.Host.Tests/ProvisioningAcknowledgementSqlServerIntegrationTests.cs
+@@ -275,7 +275,12 @@ public sealed class ProvisioningAcknowledgementSqlServerIntegrationTests
+                 "provisioning_license_not_installed",
+                 "provisioning_not_entitled_for_company",
+                 "provisioning_company_reference_conflict",
+-                "provisioning_company_capacity_exceeded"
++                "provisioning_company_capacity_exceeded",
++                // D-132 §5 seat-enforcement decisions are terminal: they carry no retry semantics.
++                "seat_license_not_active",
++                "seat_company_not_provisioned",
++                "seat_entitlement_missing",
++                "seat_capacity_exceeded"
+             };
+ 
+             foreach (var errorCode in companyScopedRejectionCodes)
+@@ -359,13 +364,85 @@ public sealed class ProvisioningAcknowledgementSqlServerIntegrationTests
+                 }
+             }
+ 
++            // D-132 §5: these two outcomes are never final. The customer reports a lock timeout as
++            // a retryable provisioning_apply_busy and an unavailable seat service as a 503, so a
++            // signed "Rejected" that carries either code must be refused: HTTP 400, no stored
++            // acknowledgement or failure code, no confirmation, no liveness stamp and no audit row.
++            // That keeps the request PendingDelivery and retryable.
++            var transientSeatFailureCodes = new[]
++            {
++                "seat_lock_unavailable",
++                "provisioning_seat_enforcement_unavailable"
++            };
++
++            foreach (var errorCode in transientSeatFailureCodes)
++            {
++                var retryableRequestId = Guid.NewGuid();
++                var retryableNonce = "nonce-" + Guid.NewGuid().ToString("N");
++                var retryablePayloadHash = Convert.ToHexString(
++                    SHA256.HashData(Encoding.UTF8.GetBytes(retryableRequestId.ToString("D")))).ToLowerInvariant();
++
++                await using (var retryableSetupScope = factory.Services.CreateAsyncScope())
++                {
++                    var db = retryableSetupScope.ServiceProvider.GetRequiredService<VendorDbContext>();
++                    db.ProvisioningRequests.Add(new VendorProvisioningRequest
++                    {
++                        Id = Guid.NewGuid(),
++                        CustomerId = customerId,
++                        InstallationId = installationId,
++                        RequestId = retryableRequestId.ToString("D"),
++                        Nonce = retryableNonce,
++                        PayloadJson = "{}",
++                        PayloadSha256 = retryablePayloadHash,
++                        Status = "PendingDelivery",
++                        CreatedAtUtc = now.AddMinutes(-2),
++                        UpdatedAtUtc = now.AddMinutes(-1),
++                        DeliveredAtUtc = now.AddMinutes(-1),
++                        KeyId = "vendor-test-key",
++                        Algorithm = LicenseAlgorithms.EcdsaP256Sha256,
++                        SignatureBase64 = Convert.ToBase64String(new byte[64])
++                    });
++                    await db.SaveChangesAsync(cancellationToken);
++                }
++
++                var retryableEnvelope = CreateEnvelope(
++                    signingKey, retryableRequestId, retryableNonce, retryablePayloadHash,
++                    customerReference, installationCode, "Rejected", now, errorCode);
++                using (var retryableResponse = await client.PostAsJsonAsync(
++                    $"/api/vendor/provisioning-requests/{retryableRequestId:D}/acknowledgement",
++                    retryableEnvelope,
++                    cancellationToken))
++                {
++                    Assert.Equal(HttpStatusCode.BadRequest, retryableResponse.StatusCode);
++                }
++
++                await using (var retryableVerifyScope = factory.Services.CreateAsyncScope())
++                {
++                    var db = retryableVerifyScope.ServiceProvider.GetRequiredService<VendorDbContext>();
++                    var pending = await db.ProvisioningRequests.SingleAsync(
++                        item => item.RequestId == retryableRequestId.ToString("D"), cancellationToken);
++                    Assert.Equal("PendingDelivery", pending.Status);
++                    Assert.Null(pending.FailureCode);
++                    Assert.Null(pending.AcknowledgementSha256);
++                    Assert.Null(pending.AcknowledgementResult);
++                    Assert.Null(pending.AcknowledgementKeyId);
++                    Assert.Null(pending.AcknowledgedAtUtc);
++                    Assert.Null(pending.ConfirmedAtUtc);
++                    // The refused rejection must not restamp delivery bookkeeping either.
++                    Assert.True(pending.UpdatedAtUtc < now);
++                    var installation = await db.Installations.SingleAsync(
++                        item => item.Id == pending.InstallationId, cancellationToken);
++                    Assert.Null(installation.LastSeenAtUtc);
++                }
++            }
++
+             await using (var rejectedFinalScope = factory.Services.CreateAsyncScope())
+             {
+                 var db = rejectedFinalScope.ServiceProvider.GetRequiredService<VendorDbContext>();
+-                Assert.Equal(4, await db.AuditEvents.CountAsync(
++                Assert.Equal(companyScopedRejectionCodes.Length, await db.AuditEvents.CountAsync(
+                     auditEvent => auditEvent.ActionCode == "vendor.provisioning.acknowledgement-rejected",
+                     cancellationToken));
+-                Assert.Equal(5, await db.AuditEvents.CountAsync(
++                Assert.Equal(companyScopedRejectionCodes.Length + 1, await db.AuditEvents.CountAsync(
+                     auditEvent => auditEvent.ActionCode == "vendor.provisioning.acknowledgement-retried",
+                     cancellationToken));
+             }
+diff --git a/tests/Vendor.Host.Tests/ProvisioningAcknowledgementStateRulesTests.cs b/tests/Vendor.Host.Tests/ProvisioningAcknowledgementStateRulesTests.cs
+index f6b39fe5..82c3124c 100644
+--- a/tests/Vendor.Host.Tests/ProvisioningAcknowledgementStateRulesTests.cs
++++ b/tests/Vendor.Host.Tests/ProvisioningAcknowledgementStateRulesTests.cs
+@@ -45,8 +45,6 @@ public sealed class ProvisioningAcknowledgementStateRulesTests
+     }
+ 
+     [Theory]
+-    [InlineData("seat_lock_unavailable")]
+-    [InlineData("provisioning_seat_enforcement_unavailable")]
+     [InlineData("customer_validation_failed")]
+     [InlineData("provisioning_apply_conflict")]
+     [InlineData("SqlException: database unavailable")]
+@@ -54,8 +52,26 @@ public sealed class ProvisioningAcknowledgementStateRulesTests
+     [InlineData("provisioning_parent_reference_invalid\nstack trace")]
+     public void RejectedOutcomeRejectsUnknownOrPotentiallySensitiveErrorCodes(string errorCode)
+     {
++        // Fail-closed: a refused code must not leak a partial terminal state to the caller.
+         Assert.False(ProvisioningAcknowledgementStateRules.TryResolveOutcome(
+-            "Rejected", errorCode, out _, out _));
++            "Rejected", errorCode, out var status, out var failureCode));
++        Assert.Equal(string.Empty, status);
++        Assert.Null(failureCode);
++    }
++
++    // D-132 §5: seat_lock_unavailable is a transient lock failure that the customer maps to a
++    // retryable provisioning_apply_busy, and provisioning_seat_enforcement_unavailable is the
++    // operational fail-closed 503. The customer never signs either one as a final rejection, so a
++    // signed envelope that carries them must keep the request retryable instead of storing Failed.
++    [Theory]
++    [InlineData("seat_lock_unavailable")]
++    [InlineData("provisioning_seat_enforcement_unavailable")]
++    public void TransientSeatFailuresNeverBecomeTerminalRejections(string errorCode)
++    {
++        Assert.False(ProvisioningAcknowledgementStateRules.TryResolveOutcome(
++            "Rejected", errorCode, out var status, out var failureCode));
++        Assert.Equal(string.Empty, status);
++        Assert.Null(failureCode);
+     }
+ 
+     [Theory]
+-- 
+2.39.5
+
