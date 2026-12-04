@@ -1,0 +1,12 @@
+249aafc68d6d644ab34f42721f64c6e995d34dbc docs(vendor): record seat acknowledgement verification state
+2b289bfb41a1efede0360ee23c79ab3b861d5008 test(vendor): cover terminal and retryable seat acknowledgement codes
+6994695535cedc9cb1993f1122f9f5138ff78891 fix(vendor): resolve acknowledgement outcome before mutating tracked entities
+7e23ae4521f7eaf1eda8b4900f0633630b2c643b Merge remote-tracking branch 'origin/main' into fix/vendor-seat-acknowledgement-codes
+46e34fa23718af2a6564d5b1984c36afae026c08 Merge remote-tracking branch 'origin/main' into HEAD
+9b020fc231e05064e3ff1b3d5b3050b1dc1b80dd docs(vendor): add seat acknowledgement handoff
+e67737516fe32467183c2d2ab3e5f8ee4fce14ee docs(vendor): document seat acknowledgement outcomes
+75fd9aef514d4c8456e52bf0b94846508a5f6ed9 docs(vendor): document seat acknowledgement outcomes
+0593cfd078a3f7c175e3e9c62deab5c5a51a0545 docs(vendor): document seat acknowledgement outcomes
+568d5c52652c5e6943617aec530e9a96328b4078 docs(vendor): document seat acknowledgement outcomes
+0f488b5d8ce88f3e8ecaf38406157574056cbbc8 test(vendor): cover seat acknowledgement codes
+d3b058904ca6185250658cb6782a34dec2e8100b fix(vendor): allow stable seat rejection acknowledgements

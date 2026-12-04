@@ -1,0 +1,329 @@
+diff --git a/Vendor/Vendor.Host/Authorization/ProvisioningAcknowledgementStateRules.cs b/Vendor/Vendor.Host/Authorization/ProvisioningAcknowledgementStateRules.cs
+index a5ee9cac..35309dac 100644
+--- a/Vendor/Vendor.Host/Authorization/ProvisioningAcknowledgementStateRules.cs
++++ b/Vendor/Vendor.Host/Authorization/ProvisioningAcknowledgementStateRules.cs
+@@ -43,5 +43,9 @@ public static class ProvisioningAcknowledgementStateRules
+             or "provisioning_license_not_installed"
+             or "provisioning_not_entitled_for_company"
+             or "provisioning_company_reference_conflict"
+-            or "provisioning_company_capacity_exceeded";
++            or "provisioning_company_capacity_exceeded"
++            or "seat_license_not_active"
++            or "seat_company_not_provisioned"
++            or "seat_entitlement_missing"
++            or "seat_capacity_exceeded";
+ }
+diff --git a/Vendor/Vendor.Host/Authorization/VendorProvisioningEndpoints.cs b/Vendor/Vendor.Host/Authorization/VendorProvisioningEndpoints.cs
+index 9f36ba53..d18f6680 100644
+--- a/Vendor/Vendor.Host/Authorization/VendorProvisioningEndpoints.cs
++++ b/Vendor/Vendor.Host/Authorization/VendorProvisioningEndpoints.cs
+@@ -116,17 +116,20 @@ public static class VendorProvisioningEndpoints
+             if (item.Status != "PendingDelivery" || item.DeliveredAtUtc is null)
+                 return Results.Conflict(new { error = "provisioning_request_not_delivered" });
+ 
++            // Resolve the terminal state before touching the tracked entities. Returning BadRequest
++            // here would otherwise leave item and installation staged in the DbContext, so a later
++            // SaveChanges in the same scope could persist a rejection that this rule set refused,
++            // and LastSeenAtUtc would claim a liveness proof that was never accepted.
++            if (!ProvisioningAcknowledgementStateRules.TryResolveOutcome(
++                    acknowledgement!.Result, acknowledgement.ErrorCode, out var targetStatus, out var failureCode))
++                return Results.BadRequest(new { error = "provisioning_acknowledgement_payload_invalid" });
++
+             var now = timeProvider.GetUtcNow().ToUniversalTime();
+             item.AcknowledgementSha256 = acknowledgementDigest;
+             item.AcknowledgementKeyId = envelope.KeyId;
+-            item.AcknowledgementResult = acknowledgement!.Result;
++            item.AcknowledgementResult = acknowledgement.Result;
+             item.AcknowledgedAtUtc = now;
+             item.UpdatedAtUtc = now;
+-
+-            if (!ProvisioningAcknowledgementStateRules.TryResolveOutcome(
+-                    acknowledgement.Result, acknowledgement.ErrorCode, out var targetStatus, out var failureCode))
+-                return Results.BadRequest(new { error = "provisioning_acknowledgement_payload_invalid" });
+-
+             item.Status = targetStatus;
+             item.ConfirmedAtUtc = targetStatus == "Confirmed" ? now : null;
+             item.FailureCode = failureCode;
+diff --git a/docs/INDEX.md b/docs/INDEX.md
+index 6b48d1b5..e8e74475 100644
+--- a/docs/INDEX.md
++++ b/docs/INDEX.md
+@@ -213,3 +213,10 @@
+ |---|---|
+ | [handoffs/ISSUE-UNNUMBERED-vendor-customer-lifecycle-2026-12-03.md](handoffs/ISSUE-UNNUMBERED-vendor-customer-lifecycle-2026-12-03.md) | تحویل اسلایس‌های قرارداد پیام‌های عملیاتی و اجرای Seat سمت Customer، با شواهد واقعی CI و فهرست کارهای باقی‌مانده |
+ | D-131، D-132، D-133 در [DECISIONS.md](DECISIONS.md) | قرارداد پیام‌های عملیاتی امضاشده؛ اجرای `MaxUsers` با block-new؛ مدل فنی `MaxConcurrentSessions` (بدون پیاده‌سازی) |
++
++
++## افزوده‌های ۲۰۲۶-۱۲-۰۳ — Vendor ACK کدهای Seat
++
++| سند | کاربرد |
++|---|---|
++| [handoffs/ISSUE-228-vendor-seat-acknowledgement-codes.md](handoffs/ISSUE-228-vendor-seat-acknowledgement-codes.md) | پذیرش چهار کد ثابت رد Seat در Vendor ACK؛ رد کدهای transient/operational و حفظ fail-closed |
+diff --git a/docs/PROJECT_STATUS.md b/docs/PROJECT_STATUS.md
+index 19ddd979..6c554b3f 100644
+--- a/docs/PROJECT_STATUS.md
++++ b/docs/PROJECT_STATUS.md
+@@ -1089,3 +1089,10 @@
+ - **سقف نشست هم‌زمان (D-133):** مدل فنی ثبت شد؛ **پیاده‌سازی `Not Implemented`** و رفتار Offline/Cloud چندنمونه‌ای نیازمند تصمیم مالک است.
+ - **قفل‌های بازنشده:** `CustomerConsumerReady = false`، گیت Runtime، الزام HSM ابطال آفلاین و هیچ Migration یا کلید عملیاتی تغییر نکرده‌اند.
+ - **اجرا نشده در محیط:** Build/Test .NET و SQL Server (SDK در دسترس نبود)؛ نتیجهٔ معتبر فقط از CI همان PR.
++
++
++## Vendor — پذیرش ACKهای رد ناشی از Seat (2026-12-03، PR در انتظار CI)
++
++- allow-list Vendor برای ACKهای `Rejected` چهار کد ثابت تصمیم Seat را می‌پذیرد: `seat_license_not_active`، `seat_company_not_provisioned`، `seat_entitlement_missing` و `seat_capacity_exceeded`.
++- کدهای موقت `seat_lock_unavailable` و خطای پیکربندی `provisioning_seat_enforcement_unavailable` عمدی خارج از allow-list هستند؛ نباید به‌عنوان نتیجهٔ نهایی ذخیره شوند.
++- تست واحد مثبت برای چهار کد و منفی برای دو کد غیرنهایی اضافه شد. تا CI روی HEAD نهایی، وضعیت `Implemented / Not Verified` است. این تغییر Gate را روشن نمی‌کند و به معنی تکمیل Customer consumer نیست.
+diff --git a/docs/SECURITY.md b/docs/SECURITY.md
+index a9b93020..04a0e1e5 100644
+--- a/docs/SECURITY.md
++++ b/docs/SECURITY.md
+@@ -488,3 +488,11 @@ Tenant مرز CustomerAccount/فضای کاری است و هر Tenant می‌ت
+ - **پیام‌های عملیاتی (D-131):** فرمان قفل/بازگشایی، رسید فرمان و گزارش مصرف با امضای ECDSA P-256/SHA-256 (IEEE P1363) روی بایت‌های دقیق و محدود UTF-8 پیش از هر parse اعتبارسنجی می‌شوند؛ الگوریتم از ورودی نامطمئن انتخاب نمی‌شود؛ JSON باید canonical باشد و عضو ناشناخته رد می‌شود؛ در **فرمان**، انقضا، `Nonce` و `Sequence` مهار Replay را بر عهده دارند و مصرف‌کننده باید آخرین Sequence را پایدار و Nonce را اتمیک claim کند. در **گزارش مصرف**، تازگی و ترتیب گزارش‌ها موضوعی جداگانه است و مصرف‌کنندهٔ آینده در Vendor باید سقف کهنگی و ترتیب `sequence` گزارش را مستقل از کنترل‌های Replay فرمان اعمال کند. هیچ کلید خصوصی در خود قرارداد یا در متن پیام‌ها قرار نمی‌گیرد؛ کلید خصوصی امضای Vendor هرگز از Vendor خارج نمی‌شود و در Customer وجود ندارد. در مقابل، Customer برای امضای رسید و گزارش یک کلید خصوصی اختصاصی خود (TPM/CNG، مشابه کلید ACK Provisioning موجود) دارد که فقط در همان نصب نگهداری می‌شود و SPKI آن در Vendor ثبت می‌گردد. گزارش مصرف فاقد PII، دادهٔ مالی، رمز و توکن است و فیلدهای متنی محیط، مقادیر شبیه IP/MAC را رد می‌کنند.
+ - **کنترل ظرفیت کاربر (D-132):** منبع سقف فقط payload اعتبارسنجی‌شدهٔ لایسنس جاری و نگاشت امضاشدهٔ شرکت است؛ هیچ ورودی کلاینتی مجوز ایجاد نمی‌کند. شمارش و درج زیر یک قفل تراکنشی انجام می‌شود (SQL Server). کاهش سقف هیچ کاربر موجودی را غیرفعال نمی‌کند. در حالت فعال، نبود سرویس در DI به رد درخواست می‌انجامد.
+ - **محدودیت‌ها:** صدور/مصرف واقعی این پیام‌ها و سقف نشست هم‌زمان هنوز پیاده‌سازی نشده‌اند؛ هیچ ادعای امنیتی دربارهٔ آن‌ها مجاز نیست.
++
++
++## Vendor ACK — کدهای ثابت رد ظرفیت شرکت (2026-12-03)
++
++- Vendor فقط چهار کد پایدار تصمیم Seat را در ACK امضاشدهٔ `Rejected` ذخیره می‌کند: `seat_license_not_active`، `seat_company_not_provisioned`، `seat_entitlement_missing` و `seat_capacity_exceeded`.
++- کدهای گذرا/زیرساختی مانند `seat_lock_unavailable` و `provisioning_seat_enforcement_unavailable` مجاز نیستند؛ اولی باید retry شود و دومی خطای عملیاتی 503 است. متن آزاد، diagnostic، PII و کد ناشناخته همچنان رد می‌شوند.
++- ترتیب اعتبارسنجی: در مسیر ACK، resolve وضعیت نهایی **پیش از** هر تغییر روی entityهای tracked انجام می‌شود. در غیر این صورت پاسخ `400` برای کد غیرمجاز، فیلدهای ACK و `LastSeenAtUtc` را در `DbContext` بدون ذخیره باقی می‌گذارد و `SaveChanges` بعدی در همان scope می‌تواند آن را پایدار کند.
++- این allow-list به‌تنهایی Seat Enforcement یا Gate Provisioning v5 را فعال نمی‌کند؛ هیچ تغییر Customer، `Server/**`، Schema یا Migration در این تغییر Vendor انجام نمی‌شود.
+diff --git a/docs/WORK_LOG.md b/docs/WORK_LOG.md
+index 47f54586..e78eb158 100644
+--- a/docs/WORK_LOG.md
++++ b/docs/WORK_LOG.md
+@@ -4380,6 +4380,12 @@ Converter مبلغ نمایش توانی نادقیق را رد می‌کند؛
+ - **نیازمند تصمیم مالک:** افزودن کدهای رد `seat_*` به allow-list رسید Provisioning سمت Vendor پیش از فعال‌سازی enforcement؛ به‌روزرسانی بند ۸ D-132 پس از Merge.
+ - **Branch/PR:** `arena/ae5133a2-accounting` / PR #880. جزئیات: `docs/handoffs/ISSUE-389-provisioning-seat-enforcement.md`.
+ 
++## 2026-12-03 — هم‌ترازی Vendor ACK با کدهای رد Seat (Issue #228، PR در انتظار CI)
++- **دامنه:** فقط Vendor ACK transition rule، تست واحد Vendor و مستندات؛ بدون تغییر Customer، `Server/**`، قرارداد پیام، Schema یا Migration.
++- **انجام‌شده:** چهار کد پایدار Seat از خروجی Customer در allow-list Vendor افزوده شد؛ کدهای transient/operational (`seat_lock_unavailable` و `provisioning_seat_enforcement_unavailable`) صریحاً رد می‌شوند تا retry/503 به‌اشتباه به‌عنوان شکست نهایی ثبت نشوند.
++- **تست:** چهار مورد مثبت و دو مورد منفی به `ProvisioningAcknowledgementStateRulesTests` افزوده شد. تست محلی .NET اجرا نشده؛ نتیجه تا CI روی HEAD نهایی Not Verified است.
++- **Branch:** `fix/vendor-seat-acknowledgement-codes`. Handoff: `docs/handoffs/ISSUE-228-vendor-seat-acknowledgement-codes.md`.
++
+ ## 2026-12-03 — آماده‌سازی مهاجرت Tenant/Company در Trade و ماتریس گیت‌های S3 (فقط مستندات)
+ - **دامنه:** `main@8fa9cec`؛ بدون تغییر در `Modules/Trade/**`، `Server/**`، `ClientApp/**`، Schema، Migration، Backfill یا API. هیچ ADR/OD جدیدی ثبت و هیچ `Proposed` به `Accepted` ارتقا نیافت.
+ - **انجام‌شده:** سند `TRADE_TENANT_COMPANY_MIGRATION_PLAN.md`، `TRADE_S3_START_GATES.md` و `TRADE_STATUS_MATRIX_2026-12-03.md`؛ ثبت یافتهٔ دو-Context و اصلاح ردیف‌های کهنه (Entitlement واقعی #874، Core Tenant #869، فرمان `--backfill-tenants`)؛ handoff `docs/handoffs/ISSUE-UNNUMBERED-trade-tenant-migration-s3-gates-2026-12-03.md`.
+diff --git a/docs/handoffs/ISSUE-228-vendor-seat-acknowledgement-codes.md b/docs/handoffs/ISSUE-228-vendor-seat-acknowledgement-codes.md
+new file mode 100644
+index 00000000..b4a3c9e4
+--- /dev/null
++++ b/docs/handoffs/ISSUE-228-vendor-seat-acknowledgement-codes.md
+@@ -0,0 +1,56 @@
++# تحویل وظیفه — ISSUE-228-vendor-seat-acknowledgement-codes
++
++- **Issue:** https://github.com/hamidreza1394/Accounting/issues/228
++- **Agent/مسئول:** ChatGPT
++- **تاریخ:** 2026-12-03
++- **وضعیت:** `Implemented`؛ شاهد CI روی HEAD پیش از بازبینی نهایی ثبت شد. تست محلی .NET در محیط این دور ممکن نبود (SDK و NuGet در دسترس نبود) و هیچ اجرای محلی ادعا نمی‌شود.
++
++## هدف و معیارهای پذیرش
++- [x] Vendor چهار کد پایدار رد Seat را فقط در ACK امضاشدهٔ `Rejected` بپذیرد.
++- [x] کدهای موقت/عملیاتی که نباید Failure نهایی شوند رد شوند.
++- [x] تست واحد مثبت و منفی افزوده شود.
++- [x] مستندات Security، Project Status، Work Log و Index به‌روز شوند.
++- [ ] تست Vendor و CI روی HEAD نهایی موفق شود.
++- [ ] پس از Merge، CI روی main تأیید شود.
++
++## خلاصه تغییرات
++چهار کد `seat_license_not_active`، `seat_company_not_provisioned`، `seat_entitlement_missing` و `seat_capacity_exceeded` به allow-list محدود Vendor اضافه شدند. `seat_lock_unavailable` به‌عنوان وضعیت retryable و `provisioning_seat_enforcement_unavailable` به‌عنوان خطای پیکربندی/503 عمداً رد می‌شوند؛ این دو نباید در ACK به Failure نهایی تبدیل شوند.
++
++## فایل‌های مهم تغییرکرده
++- `Vendor/Vendor.Host/Authorization/ProvisioningAcknowledgementStateRules.cs` — allow-list چهار کد ثابت جدید.
++- `Vendor/Vendor.Host/Authorization/VendorProvisioningEndpoints.cs` — resolve وضعیت پیش از تغییر entity در مسیر ACK (اصلاح fail-closed؛ بدون تغییر قرارداد HTTP).
++- `tests/Vendor.Host.Tests/ProvisioningAcknowledgementStateRulesTests.cs` — چهار مورد مثبت، دو مورد گذرا/عملیاتی و موارد ناشناخته/حساس با اثبات fail-closed.
++- `tests/Vendor.Host.Tests/ProvisioningAcknowledgementSqlServerIntegrationTests.cs` — پوشش HTTP روی SQL Server برای هر دو مسیر پذیرش و رد.
++- `docs/SECURITY.md`، `docs/PROJECT_STATUS.md`، `docs/WORK_LOG.md`، `docs/INDEX.md` — مرز امنیتی و وضعیت.
++
++## تصمیم‌های فنی
++- تصمیم معماری جدیدی گرفته نشد؛ allow-list محلی Vendor با کدهای ثابت D-132 هم‌تراز شد.
++- امضای معتبر به‌تنهایی اجازهٔ ذخیرهٔ ErrorCode دلخواه را نمی‌دهد.
++- این تغییر Gate صدور v5 یا `CustomerConsumerReady` را فعال نمی‌کند.
++- هیچ تغییری در `Server/**`، Customer DB، Migration، signer یا trust store انجام نشد.
++
++## بررسی و آزمون
++| فرمان/آزمون | نتیجه واقعی | توضیح |
++|---|---|---|
++| تست محلی .NET | اجرا نشده | `dotnet` نصب نیست، پکیج‌های NuGet در این محیط در دسترس نیستند (`registry.nuget.org` مسدود) و `scripts/dev/install-dotnet.sh` هم به `builds.dotnet.microsoft.com` دسترسی ندارد. هیچ Build/Test محلی ادعا نمی‌شود. |
++| `ProvisioningAcknowledgementStateRulesTests` | در انتظار CI | چهار کد پایدار مجاز؛ دو کد گذرا/عملیاتی و کدهای ناشناخته/حساس نامجاز با اثبات fail-closed. |
++| `ProvisioningAcknowledgementSqlServerIntegrationTests` (SQL Server) | در انتظار CI | روی مسیر HTTP واقعی: چهار کد `seat_*` به `Failed` می‌رسند و دو کد گذرا/عملیاتی `400` می‌گیرند و درخواست در `PendingDelivery` می‌ماند. |
++| Vendor CI / .NET CI / Semgrep / CodeQL / Greptile | در انتظار CI | نتیجهٔ معتبر فقط از CI روی SHA نهایی همین PR است؛ گزارش وضعیت در PR ثبت می‌شود. |
++| `git diff --check` | موفق | روی همین HEAD پیش از Push اجرا شد. |
++
++## امنیت، داده و سازگاری
++- فقط کدهای ثابت و غیرحساس در FailureCode ذخیره می‌شوند؛ متن آزاد، PII و diagnostics همچنان رد می‌شوند.
++- `seat_lock_unavailable` باید retry شود و `provisioning_seat_enforcement_unavailable` خطای 503 است؛ هیچ‌کدام ACK نهایی نیستند.
++- **ترتیب اعتبارسنجی (اصلاح ضروری):** در `VendorProvisioningEndpoints` پیش از این تغییر، فیلدهای قابل‌tracking روی `item` و `installation` **قبل از** `TryResolveOutcome` مقداردهی می‌شدند. اگر allow-list کد را رد می‌کرد، endpoint با `400` برمی‌گشت و چون Provider پیش‌فرض EF `AutoDetectChanges` است، `SaveChanges` بعدی در همان scope می‌توانست همان وضعیت ردشده را ذخیره کند و `LastSeenAtUtc` هم بدون پذیرش واقعی ACK ثبت شود. اکنون resolve وضعیت **پیش از** هر تغییر entity انجام می‌شود؛ مسیر `400` هیچ state تغییر‌یافته‌ای باقی نمی‌گذارد.
++- **هم‌ترازی با Customer Consumer:** `CustomerProvisioningApplyService` چهار کد `seat_*` را در ACK امضاشدهٔ `Rejected` تولید می‌کند؛ `seat_lock_unavailable` را به نتیجهٔ قابل‌تکرار `provisioning_apply_busy` تبدیل می‌کند و برای `provisioning_seat_enforcement_unavailable` هیچ ACK امضا نمی‌کند (fail-closed `503`). بنابراین allow-list فقط کدهایی را می‌پذیرد که واقعاً مسیر تولید دارند.
++- هیچ secret، کلید خصوصی، رمز یا connection string افزوده نشده است.
++
++## ریسک‌ها و کارهای باقی‌مانده
++- این PR به‌تنهایی اثبات نمی‌کند که Customer مسیر ACK امضاشده را برای Seat Enforcement تولید/ارسال می‌کند؛ آن مسیر باید پس از Merge مستقل #880 و تست end-to-end هماهنگ شود.
++- #880 تغییر Customer/Server مستقلی است و در این PR Vendor ادغام یا دستکاری نشده است.
++- Gate v5 همچنان fail-closed و خاموش می‌ماند.
++
++## شناسه‌های Git
++- **Branch:** `fix/vendor-seat-acknowledgement-codes`
++- **Base:** `main@19bd07ab` (آخرین `main` پس از #879/#883؛ همگام‌سازی با merge انجام شد)
++- **Pull Request:** https://github.com/hamidreza1394/Accounting/pull/881
+diff --git a/tests/Vendor.Host.Tests/ProvisioningAcknowledgementSqlServerIntegrationTests.cs b/tests/Vendor.Host.Tests/ProvisioningAcknowledgementSqlServerIntegrationTests.cs
+index 7159baee..0bbc4387 100644
+--- a/tests/Vendor.Host.Tests/ProvisioningAcknowledgementSqlServerIntegrationTests.cs
++++ b/tests/Vendor.Host.Tests/ProvisioningAcknowledgementSqlServerIntegrationTests.cs
+@@ -275,7 +275,12 @@ public sealed class ProvisioningAcknowledgementSqlServerIntegrationTests
+                 "provisioning_license_not_installed",
+                 "provisioning_not_entitled_for_company",
+                 "provisioning_company_reference_conflict",
+-                "provisioning_company_capacity_exceeded"
++                "provisioning_company_capacity_exceeded",
++                // D-132 §5 seat-enforcement decisions are terminal: they carry no retry semantics.
++                "seat_license_not_active",
++                "seat_company_not_provisioned",
++                "seat_entitlement_missing",
++                "seat_capacity_exceeded"
+             };
+ 
+             foreach (var errorCode in companyScopedRejectionCodes)
+@@ -359,13 +364,85 @@ public sealed class ProvisioningAcknowledgementSqlServerIntegrationTests
+                 }
+             }
+ 
++            // D-132 §5: these two outcomes are never final. The customer reports a lock timeout as
++            // a retryable provisioning_apply_busy and an unavailable seat service as a 503, so a
++            // signed "Rejected" that carries either code must be refused: HTTP 400, no stored
++            // acknowledgement or failure code, no confirmation, no liveness stamp and no audit row.
++            // That keeps the request PendingDelivery and retryable.
++            var transientSeatFailureCodes = new[]
++            {
++                "seat_lock_unavailable",
++                "provisioning_seat_enforcement_unavailable"
++            };
++
++            foreach (var errorCode in transientSeatFailureCodes)
++            {
++                var retryableRequestId = Guid.NewGuid();
++                var retryableNonce = "nonce-" + Guid.NewGuid().ToString("N");
++                var retryablePayloadHash = Convert.ToHexString(
++                    SHA256.HashData(Encoding.UTF8.GetBytes(retryableRequestId.ToString("D")))).ToLowerInvariant();
++
++                await using (var retryableSetupScope = factory.Services.CreateAsyncScope())
++                {
++                    var db = retryableSetupScope.ServiceProvider.GetRequiredService<VendorDbContext>();
++                    db.ProvisioningRequests.Add(new VendorProvisioningRequest
++                    {
++                        Id = Guid.NewGuid(),
++                        CustomerId = customerId,
++                        InstallationId = installationId,
++                        RequestId = retryableRequestId.ToString("D"),
++                        Nonce = retryableNonce,
++                        PayloadJson = "{}",
++                        PayloadSha256 = retryablePayloadHash,
++                        Status = "PendingDelivery",
++                        CreatedAtUtc = now.AddMinutes(-2),
++                        UpdatedAtUtc = now.AddMinutes(-1),
++                        DeliveredAtUtc = now.AddMinutes(-1),
++                        KeyId = "vendor-test-key",
++                        Algorithm = LicenseAlgorithms.EcdsaP256Sha256,
++                        SignatureBase64 = Convert.ToBase64String(new byte[64])
++                    });
++                    await db.SaveChangesAsync(cancellationToken);
++                }
++
++                var retryableEnvelope = CreateEnvelope(
++                    signingKey, retryableRequestId, retryableNonce, retryablePayloadHash,
++                    customerReference, installationCode, "Rejected", now, errorCode);
++                using (var retryableResponse = await client.PostAsJsonAsync(
++                    $"/api/vendor/provisioning-requests/{retryableRequestId:D}/acknowledgement",
++                    retryableEnvelope,
++                    cancellationToken))
++                {
++                    Assert.Equal(HttpStatusCode.BadRequest, retryableResponse.StatusCode);
++                }
++
++                await using (var retryableVerifyScope = factory.Services.CreateAsyncScope())
++                {
++                    var db = retryableVerifyScope.ServiceProvider.GetRequiredService<VendorDbContext>();
++                    var pending = await db.ProvisioningRequests.SingleAsync(
++                        item => item.RequestId == retryableRequestId.ToString("D"), cancellationToken);
++                    Assert.Equal("PendingDelivery", pending.Status);
++                    Assert.Null(pending.FailureCode);
++                    Assert.Null(pending.AcknowledgementSha256);
++                    Assert.Null(pending.AcknowledgementResult);
++                    Assert.Null(pending.AcknowledgementKeyId);
++                    Assert.Null(pending.AcknowledgedAtUtc);
++                    Assert.Null(pending.ConfirmedAtUtc);
++                    // The refused rejection must not restamp delivery bookkeeping either.
++                    Assert.True(pending.UpdatedAtUtc < now);
++                    var installation = await db.Installations.SingleAsync(
++                        item => item.Id == pending.InstallationId, cancellationToken);
++                    Assert.Null(installation.LastSeenAtUtc);
++                }
++            }
++
+             await using (var rejectedFinalScope = factory.Services.CreateAsyncScope())
+             {
+                 var db = rejectedFinalScope.ServiceProvider.GetRequiredService<VendorDbContext>();
+-                Assert.Equal(4, await db.AuditEvents.CountAsync(
++                Assert.Equal(companyScopedRejectionCodes.Length, await db.AuditEvents.CountAsync(
+                     auditEvent => auditEvent.ActionCode == "vendor.provisioning.acknowledgement-rejected",
+                     cancellationToken));
+-                Assert.Equal(5, await db.AuditEvents.CountAsync(
++                Assert.Equal(companyScopedRejectionCodes.Length + 1, await db.AuditEvents.CountAsync(
+                     auditEvent => auditEvent.ActionCode == "vendor.provisioning.acknowledgement-retried",
+                     cancellationToken));
+             }
+diff --git a/tests/Vendor.Host.Tests/ProvisioningAcknowledgementStateRulesTests.cs b/tests/Vendor.Host.Tests/ProvisioningAcknowledgementStateRulesTests.cs
+index bf60f21d..82c3124c 100644
+--- a/tests/Vendor.Host.Tests/ProvisioningAcknowledgementStateRulesTests.cs
++++ b/tests/Vendor.Host.Tests/ProvisioningAcknowledgementStateRulesTests.cs
+@@ -31,6 +31,19 @@ public sealed class ProvisioningAcknowledgementStateRulesTests
+         Assert.Equal(errorCode, failureCode);
+     }
+ 
++    [Theory]
++    [InlineData("seat_license_not_active")]
++    [InlineData("seat_company_not_provisioned")]
++    [InlineData("seat_entitlement_missing")]
++    [InlineData("seat_capacity_exceeded")]
++    public void RejectedOutcomeAcceptsStableSeatEnforcementCodes(string errorCode)
++    {
++        Assert.True(ProvisioningAcknowledgementStateRules.TryResolveOutcome(
++            "Rejected", errorCode, out var status, out var failureCode));
++        Assert.Equal("Failed", status);
++        Assert.Equal(errorCode, failureCode);
++    }
++
+     [Theory]
+     [InlineData("customer_validation_failed")]
+     [InlineData("provisioning_apply_conflict")]
+@@ -39,8 +52,26 @@ public sealed class ProvisioningAcknowledgementStateRulesTests
+     [InlineData("provisioning_parent_reference_invalid\nstack trace")]
+     public void RejectedOutcomeRejectsUnknownOrPotentiallySensitiveErrorCodes(string errorCode)
+     {
++        // Fail-closed: a refused code must not leak a partial terminal state to the caller.
+         Assert.False(ProvisioningAcknowledgementStateRules.TryResolveOutcome(
+-            "Rejected", errorCode, out _, out _));
++            "Rejected", errorCode, out var status, out var failureCode));
++        Assert.Equal(string.Empty, status);
++        Assert.Null(failureCode);
++    }
++
++    // D-132 §5: seat_lock_unavailable is a transient lock failure that the customer maps to a
++    // retryable provisioning_apply_busy, and provisioning_seat_enforcement_unavailable is the
++    // operational fail-closed 503. The customer never signs either one as a final rejection, so a
++    // signed envelope that carries them must keep the request retryable instead of storing Failed.
++    [Theory]
++    [InlineData("seat_lock_unavailable")]
++    [InlineData("provisioning_seat_enforcement_unavailable")]
++    public void TransientSeatFailuresNeverBecomeTerminalRejections(string errorCode)
++    {
++        Assert.False(ProvisioningAcknowledgementStateRules.TryResolveOutcome(
++            "Rejected", errorCode, out var status, out var failureCode));
++        Assert.Equal(string.Empty, status);
++        Assert.Null(failureCode);
+     }
+ 
+     [Theory]
